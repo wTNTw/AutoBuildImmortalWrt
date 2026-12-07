@@ -544,33 +544,8 @@ sh /usr/sbin/custom-rps-apply 2>/dev/null
     } >> "$SYSCTL_LOG" 2>&1
 ) >/dev/null 2>&1 &
 
-# 6) 安装预置的第三方 apk（Nikki / mihomo）
-# 为何放在 rc.local 而不是 uci-defaults：
-#   uci-defaults 在 S10 执行，此时网络通常还未就绪，而 apk add 可能需要联网补齐依赖；
-#   这里每次开机检查一次，没装上就重试（成功后自动跳过），具备自愈能力。
-NIKKI_APK_DIR=/usr/share/nikki-apk
-if [ -d "$NIKKI_APK_DIR" ] && command -v apk >/dev/null 2>&1; then
-    if ! apk list --installed 2>/dev/null | grep -qE '^nikki-[0-9]'; then
-        echo "===== $(date) 安装预置 apk =====" >> "$SYSCTL_LOG"
-        apk add --allow-untrusted --no-network "$NIKKI_APK_DIR"/*.apk >> "$SYSCTL_LOG" 2>&1 \
-            || apk add --allow-untrusted "$NIKKI_APK_DIR"/*.apk >> "$SYSCTL_LOG" 2>&1
-        # nikki 的 /etc/init.d/nikki 固定用 /usr/bin/mihomo。
-        # wukongdaily 打包的 nikki 包自带核心于 /usr/libexec/nikki，其 post-install 会自动
-        # 注册 alternative（/usr/bin/mihomo -> /usr/libexec/nikki）；这里再兜一层：万一
-        # alternative 未生效（例如 /usr/bin/mihomo 已被其它东西占用），就手工补软链。
-        for p in /usr/libexec/nikki /usr/libexec/mihomo /usr/libexec/mihomo-core; do
-            [ -x "$p" ] && [ ! -e /usr/bin/mihomo ] && ln -sf "$p" /usr/bin/mihomo
-        done
-        # 计数修正：三个包的包名分别是 nikki / luci-app-nikki / luci-i18n-nikki-zh-cn，
-        # 原先的 '^nikki-' 只能匹配核心包（其行首为 nikki-<版本>），故恒报 1 个。
-        nk_cnt=$(apk list --installed 2>/dev/null | grep -cE '^(nikki|luci-app-nikki|luci-i18n-nikki-zh-cn)-[0-9]')
-        echo "  结果: $nk_cnt/3 个 nikki 相关包已安装（nikki / luci-app-nikki / luci-i18n-nikki-zh-cn）" >> "$SYSCTL_LOG"
-    fi
-fi
-
-# 7) 安装预置的 netwizard（网络向导）apk
-# 机制与上面的 Nikki 相同：预置文件 + 首启 `apk add --allow-untrusted`。
-# 但这里比 Nikki 多两步，否则插件在「刷机后的第一次开机」里装了却不生效：
+# 6) 安装预置的 netwizard（网络向导）apk
+# 首启安装后需额外注册服务和配置变更触发器：
 #   a) apk 装包不会建 /etc/rc.d/S99netwizard，而 ucitrack 的 register_init 要求 init
 #      已经 enabled，否则直接跳过、不注册触发器（见 /etc/init.d/ucitrack）；
 #   b) ucitrack 在 S80 执行，早于本脚本（rc.local，S95done），这一轮不会再扫一次
@@ -590,7 +565,7 @@ if [ -d "$NW_APK_DIR" ] && command -v apk >/dev/null 2>&1; then
     fi
 fi
 
-# 8) 安装预置的 partexp（分区扩容）apk
+# 7) 安装预置的 partexp（分区扩容）apk
 # 与上面同机制。比 netwizard 简单：该包没有 /etc/init.d、也没有 /usr/share/ucitrack，
 # 无需 enable 或重载 ucitrack；它自带的 /etc/uci-defaults/zzz_luci-app-partexp
 # （chmod +x /usr/bin/partexp /usr/libexec/rpcd/partexp + /etc/init.d/rpcd restart）

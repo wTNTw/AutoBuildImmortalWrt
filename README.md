@@ -36,7 +36,9 @@
 
 - MaoFan（主题、仪表盘、数据采集和 STUN 工具）用所选固件版本的 ImmortalWrt SDK 从源码编译。`maofan_tag` 留空时取最新正式 Release；也可以手填正式 Release tag。构建产物记录实际 tag 和 commit。预装不会切换当前 LuCI 主题。
 - 构建时启用 iStore 商店，R5C 固件会通过 iStore 官方签名 APK 源装入 iStore 增强。是否开启其 Docker 加速由路由器上的配置决定。
-- 在非 `master` 分支运行且不填写 PPPoE 设置时，固件、包清单和 MaoFan 构建记录可在该次运行的 **Artifacts → rockchip-test-firmware** 下载，不更新 `Autobuild` Release。
+- R5C 同时预装 NFQUEUE、BPF 工具、FAT/exFAT 维护工具与旧磁盘的字符集模块；构建时检查这些包都在镜像中。
+- Rockchip 构建分别获取 Nikki 和独立 Mihomo 的最新正式 Release，校验官方资产 SHA256 后在 ImageBuilder 阶段安装；不会在路由器上自动更新，也不会在上游缺包时回退旧版。
+- 在非 `master` 分支运行且不填写 PPPoE 设置时，固件、包清单及实际插件版本可在该次运行的 **Artifacts → rockchip-test-firmware** 下载，不更新 `Autobuild` Release。
 
 ## 如何查询imm仓库内有哪些插件
 https://mirrors.sjtug.sjtu.edu.cn/immortalwrt/releases/25.12.1/packages/aarch64_generic/luci/

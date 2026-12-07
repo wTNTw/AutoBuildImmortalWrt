@@ -145,16 +145,16 @@ jobs:
       - name: Check add-on build tooling
         run: bash tests/test-rockchip-addons.sh
 
-      - name: Build MaoFan from source with the ImmortalWrt SDK
-        if: ${{ inputs.profile == 'friendlyarm_nanopi-r5c' }}
+      - name: Prepare latest stable Nikki and Mihomo, and compile MaoFan for R5C
         env:
           GH_TOKEN: ${{ github.token }}
           SDK_VERSION: ${{ inputs.luci_version }}
           MAOFAN_TAG: ${{ inputs.maofan_tag }}
+          PROFILE: ${{ inputs.profile }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y gettext libncurses-dev rsync unzip zstd
-          bash rockchip/build-maofan.sh "$SDK_VERSION" "$MAOFAN_TAG" "$RUNNER_TEMP/maofan-repo"
+          sudo apt-get install -y binutils gettext libncurses-dev rsync unzip zstd
+          bash rockchip/build-addons25.sh "$SDK_VERSION" "$MAOFAN_TAG" "$PROFILE" "$RUNNER_TEMP/rockchip-addon-repo"
 
       - name: Set executable permissions
         run: chmod +x ${{ github.workspace }}/rockchip/build24.sh
@@ -214,12 +214,8 @@ jobs:
           echo "ROOTFS_SIZE=$ROOTFS_SIZE" >> $GITHUB_ENV
           luci_version="${{ github.event.inputs.luci_version }}"
           echo "Building for profile: $profile"
-          addon_mount=()
-          if [[ "$profile" == friendlyarm_nanopi-r5c ]]; then
-            addon_mount=(-v "$RUNNER_TEMP/maofan-repo:/opt/maofan-repo:ro")
-          fi
           docker run --rm -i \
-              "${addon_mount[@]}" \
+              -v "$RUNNER_TEMP/rockchip-addon-repo:/opt/rockchip-addon-repo:ro" \
               --user root \
               -v "${{ github.workspace }}/bin:/home/build/immortalwrt/bin" \
               -v "${{ github.workspace }}/files:/home/build/immortalwrt/files" \
@@ -266,7 +262,8 @@ jobs:
           path: |
             bin/targets/rockchip/armv8/*-squashfs-sysupgrade.img.gz
             bin/targets/rockchip/armv8/*.manifest
-            ${{ runner.temp }}/maofan-repo/maofan-build.txt
+            ${{ runner.temp }}/rockchip-addon-repo/maofan-build.txt
+            ${{ runner.temp }}/rockchip-addon-repo/proxy-build.txt
 
       - name: Upload ImmortWrt as release assets
         if: ${{ github.ref == 'refs/heads/master' }}

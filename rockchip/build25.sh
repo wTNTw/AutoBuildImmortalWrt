@@ -69,8 +69,7 @@ PACKAGES="$PACKAGES block-mount kmod-fs-ext4 kmod-fs-ntfs3 kmod-fs-exfat kmod-fs
 # 该包声明 11 个依赖，其中 block-mount / e2fsprogs 上面已装；其余必须在这里进镜像，两条理由：
 #   1) 首启安装先试 `apk add --no-network`，缺依赖会直接失败并退化成联网安装；对刚刷完机、
 #      还没配好上网的设备，靠联网补齐并不可靠。
-#   2) kmod-loop 是内核模块，必须与内核版本严格匹配，只能经构建期 apk 安装
-#      （与上面 Nikki 内核依赖的处理同理）。
+#   2) kmod-loop 按目标内核版本从官方源构建期安装。
 # 包名已逐一核对，在 25.12.1 / aarch64_generic 官方源中都存在：blkid/losetup/fdisk 是
 # util-linux 的子包，resize2fs 是 e2fsprogs 的子包，但都作为独立包名发布，可直接写。
 PACKAGES="$PACKAGES fdisk bc blkid parted btrfs-progs losetup resize2fs f2fs-tools kmod-loop"
@@ -88,12 +87,7 @@ PACKAGES="$PACKAGES luci-app-samba4 luci-i18n-samba4-zh-cn"
 # 详见下方「OxiDNS（第三方，改为文件注入）」段落的说明。不在 PACKAGES 中声明任何 oxidns 包。
 ENABLE_OXIDNS=1
 
-# 集成 Nikki（mihomo 代理，第三方）：交付方式是「预置 .apk + 首次开机 apk 安装」，不是文件注入。
-# mihomo 核心随 nikki 包提供（/usr/libexec/nikki），不需要单独注入二进制。
-# 完整理由、包来源与首启安装逻辑见下方「Nikki（mihomo 代理，第三方）」段落。
-ENABLE_NIKKI=1
-
-# 集成 netwizard（网络向导，第三方）：交付方式与 Nikki 相同，同为「预置 .apk + 首次开机安装」。
+# 集成 netwizard（网络向导，第三方）：预置 .apk，首次开机时安装。
 # ⚠️ 该向导一旦在 LuCI 里被使用，会按向导选项重写现有 network / wireless / dhcp 配置。
 #    预装本身不影响现有配置（其 init 的 boot() 直接 return），但请知悉这一点；
 #    完整理由、资产选择与真机兼容性证据见下方「netwizard（网络向导，第三方）」段落。
@@ -159,13 +153,8 @@ PACKAGES="$PACKAGES wifischedule luci-app-wifischedule luci-i18n-wifischedule-zh
 # 功能可由 SSH 覆盖，且暴露任意命令执行面）。
 PACKAGES="$PACKAGES luci-app-cpufreq luci-i18n-cpufreq-zh-cn"
 
-# ========== Nikki 代理的依赖（本体走「预置 apk + 首启安装」，见下方段落） ==========
-# nikki 的 Depends：libc ca-bundle curl yq firewall4 ip-full
-#   kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun kmod-dummy mihomo
-# 这里只装**官方源**能提供的依赖；luci-app-nikki / nikki 由首启脚本用预置 .apk 安装。
-# 注意：mihomo 核心**不是**独立包名，它打包在 nikki 包内部（安装后 /usr/libexec/nikki，
-# 并自动注册 /usr/bin/mihomo alternative），所以不需要在 PACKAGES 里单列，也不必注入二进制。
-# 内核模块依赖必须留在 PACKAGES 里经 apk 安装，才能与内核版本严格匹配。
+# Nikki and standalone Mihomo are installed from the signed add-on feed.
+# Their kernel dependencies must come from the target ImmortalWrt repositories.
 PACKAGES="$PACKAGES ca-bundle yq ip-full rpcd-mod-ucode"
 PACKAGES="$PACKAGES kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun kmod-dummy"
 # ======== shell/custom-packages.sh =======
@@ -179,15 +168,17 @@ BUILD_MAOFAN=no
 BUILD_ISTORE_ENHANCE=no
 
 # Use a signed external index so ImageBuilder does not regenerate it.
+ADDON_REPO=/opt/rockchip-addon-repo
+if [ ! -s "$ADDON_REPO/packages.adb" ] || [ ! -s "$ADDON_REPO/addon-public.pem" ] ||
+   [ ! -s "$ADDON_REPO/proxy-versions.manifest" ]; then
+    echo 'Missing signed Rockchip add-on repository or expected proxy versions' >&2
+    exit 1
+fi
+install -m 0644 "$ADDON_REPO/addon-public.pem" "$KEYS_DIR/rockchip-addons.pem" || exit 1
+append_addon_repository "$REPO_FILE" "$ADDON_REPO/packages.adb" || exit 1
+PACKAGES="$PACKAGES ${PROXY_PACKAGES[*]}"
 if [ "$PROFILE" = friendlyarm_nanopi-r5c ]; then
-    MAOFAN_REPO=/opt/maofan-repo
-    if [ ! -s "$MAOFAN_REPO/packages.adb" ] || [ ! -s "$MAOFAN_REPO/maofan-public.pem" ]; then
-        echo 'Missing MaoFan SDK output: expected a signed APK index and its public key' >&2
-        exit 1
-    fi
-    install -m 0644 "$MAOFAN_REPO/maofan-public.pem" "$KEYS_DIR/maofan.pem" || exit 1
-    append_addon_repository "$REPO_FILE" "$MAOFAN_REPO/packages.adb" || exit 1
-    PACKAGES="$PACKAGES ${MAOFAN_PACKAGES[*]}"
+    PACKAGES="$PACKAGES ${MAOFAN_PACKAGES[*]} ${R5C_RESTORE_PACKAGES[*]}"
     BUILD_MAOFAN=yes
 fi
 
@@ -258,93 +249,6 @@ if [ "$ENABLE_OXIDNS" = "1" ]; then
     ls -la files/etc/init.d/oxidns files/usr/libexec/rpcd/luci.oxidns 2>/dev/null
     ls -la files/www/luci-static/resources/view/oxidns/ 2>/dev/null | head -n 8
     ls -la files/usr/lib/lua/luci/i18n/oxidns.zh-cn.lmo 2>/dev/null
-fi
-
-# ============ Nikki（mihomo 代理，第三方）============
-# 交付方式：预置 .apk 进固件 + 首次开机用 apk 安装（不是“文件注入”）。
-#
-# 为什么这样做：
-#   - 25.12 是 apk，而 ImageBuilder **构建期**无法安装第三方 .apk：
-#     本地 packages/ 目录需要 packages.adb 索引，而该索引的生成规则会调用
-#     apk mkndx，实测在该镜像里直接段错误（exit 139），且错误被 `|| true` 掩盖；
-#   - 但**设备端** `apk add --allow-untrusted <本地 .apk 文件>` 是可用的（已在设备上验证：
-#     用户手动安装的 nikki / mihomo-meta 就是走这条路，apk 正常登记）。
-#   => 因此把 .apk 预置进固件，由首次开机脚本调用 apk 安装，包能被包管理器登记、可升级卸载。
-#
-# 源：wukongdaily/apk 仓库（其打包时 feed 路径为 /feed，与设备上看到的 origin 一致）。
-# 这里用 git clone 而非写死文件名，避免上游改名就失效。
-if [ "$ENABLE_NIKKI" = "1" ]; then
-    echo "---- Nikki: 收集 apk 并预置进固件 ----"
-    NK_SRC=/tmp/wukong-apk
-    NK_DST=/home/build/immortalwrt/files/usr/share/nikki-apk
-    mkdir -p "$NK_DST"
-    rm -rf "$NK_SRC"
-
-    if git clone --depth=1 https://github.com/wukongdaily/apk.git "$NK_SRC" >/dev/null 2>&1; then
-        # 机型 apk 架构为 aarch64_generic，故只取上游 run/arm64/（generic 构建）；
-        # run/arm64-a53/ 的包标记为 aarch64_cortex-a53，架构不匹配会被 apk 直接判为
-        # uninstallable，导致首启安装失败（实测 2026-09-25，ImmortalWrt 25.12.1/rockchip）。
-        # 1) 本来就是 .apk 的
-        find "$NK_SRC" -path '*nikki*' -path '*/arm64/*' -name '*.apk' -exec cp -f {} "$NK_DST"/ \; 2>/dev/null
-        # 2) 打包在 makeself .run 里的
-        for r in $(find "$NK_SRC" -path '*nikki*' -path '*/arm64/*' -name '*.run' 2>/dev/null); do
-            echo "  解包 $(basename "$r")"
-            rm -rf /tmp/nk-unpack; mkdir -p /tmp/nk-unpack
-            sh "$r" --target /tmp/nk-unpack --noexec >/dev/null 2>&1
-            find /tmp/nk-unpack -name '*.apk' -exec cp -f {} "$NK_DST"/ \; 2>/dev/null
-        done
-        # 兜底：若上游目录结构变化导致一个 generic 包都没取到，回退为全部架构（宁可多预置也不留空）
-        if ! ls "$NK_DST"/*.apk >/dev/null 2>&1; then
-            echo "  警告: 未取到 arm64(generic) 预置包，回退为全部架构"
-            find "$NK_SRC" -path '*nikki*' -name '*.apk' -exec cp -f {} "$NK_DST"/ \; 2>/dev/null
-        fi
-    else
-        echo "  警告: 无法克隆 wukongdaily/apk，跳过 Nikki 预置"
-    fi
-
-    echo "---- 预置的 apk 清单 ----"
-    ls -la "$NK_DST" 2>/dev/null
-
-    # ---- 去重：同名包只保留最高版本 ----
-    # 上游仓库同一架构目录下也可能保留历史版本（如 luci-app-nikki 的多个版本），
-    # 而首启 rc.local 执行 `apk add --allow-untrusted /usr/share/nikki-apk/*.apk`；
-    # 同名多版本一次性安装会因包冲突导致首启安装失败，故此处按“包名”去重、仅保留版本最高者。
-    if ls "$NK_DST"/*.apk >/dev/null 2>&1; then
-        nk_dedup=/tmp/nikki-dedup
-        rm -f "$nk_dedup"/*.apk 2>/dev/null
-        mkdir -p "$nk_dedup"
-        for f in "$NK_DST"/*.apk; do
-            b=$(basename "$f")
-            # 包名 = 去掉从首个“-数字”开始的后缀（版本号总以数字开头）
-            pkg=$(printf '%s' "$b" | sed -E 's/-[0-9].*//')
-            if printf '1.2\n1.10\n' | sort -V >/dev/null 2>&1; then
-                keep=$(ls "$NK_DST"/"${pkg}"-*.apk 2>/dev/null | sort -V | tail -n1)
-            else
-                keep=$(ls "$NK_DST"/"${pkg}"-*.apk 2>/dev/null | sort | tail -n1)
-            fi
-            [ -n "$keep" ] && cp -f "$keep" "$nk_dedup"/
-        done
-        rm -f "$NK_DST"/*.apk
-        cp -f "$nk_dedup"/*.apk "$NK_DST"/ 2>/dev/null
-        echo "---- 去重后预置包（每个包仅保留最高版本）----"
-        ls -la "$NK_DST" 2>/dev/null
-    fi
-
-    # ---- 不再向上游补 mihomo 二进制（2026-09-25 修正）----
-    # 曾经的做法：若预置包里没有 mihomo*.apk，就从 MetaCubeX/mihomo 下载 linux-arm64 二进制
-    # 放进 files/usr/bin/mihomo。实测证明这个判据是错的，而且代价很大：
-    #   * mihomo 核心**打包在 nikki 包内部**，安装后位于 /usr/libexec/nikki；
-    #     该包的 post-install 会注册 alternative：/usr/bin/mihomo -> /usr/libexec/nikki；
-    #   * 于是注入的那份在首启安装后立刻被 alternative 覆盖，从头到尾没被使用过。
-    #     真机证据（r37978）：/rom/usr/bin/mihomo 与 /usr/libexec/nikki 字节数完全相同
-    #     （均 57,278,590），Release 体积因此多出约 30MB。
-    # 现改为只做存在性检查并告警：内核由 nikki 包自带，不需要我们兜底。
-    if ls "$NK_DST"/nikki-*.apk >/dev/null 2>&1; then
-        echo "  OK 预置包已含 nikki-*.apk（内含 mihomo 核心 + /usr/bin/mihomo alternative，无需另补二进制）"
-    else
-        echo "  警告: 预置包中没有 nikki-*.apk —— mihomo 核心随该包提供，缺失会导致"
-        echo "        首启装完后 /usr/bin/mihomo 不可用，请检查上游仓库结构是否变化。"
-    fi
 fi
 
 # ============ 第三方插件预置 apk（通用）============
@@ -437,14 +341,13 @@ if ! make image PROFILE="$PROFILE" PACKAGES="$PACKAGES" FILES="/home/build/immor
     exit 1
 fi
 
-if [ "$BUILD_MAOFAN" = yes ] || [ "$BUILD_ISTORE_ENHANCE" = yes ]; then
-    shopt -s nullglob
-    manifests=(bin/targets/rockchip/armv8/*.manifest)
-    if ((${#manifests[@]} != 1)); then
-        echo 'Expected exactly one image package manifest' >&2
-        exit 1
-    fi
-    verify_addon_manifest "${manifests[0]}" "$BUILD_MAOFAN" "$BUILD_ISTORE_ENHANCE" || exit 1
+shopt -s nullglob
+manifests=(bin/targets/rockchip/armv8/*.manifest)
+if ((${#manifests[@]} != 1)); then
+    echo 'Expected exactly one image package manifest' >&2
+    exit 1
 fi
+verify_addon_manifest "${manifests[0]}" "$BUILD_MAOFAN" "$BUILD_ISTORE_ENHANCE" yes || exit 1
+verify_addon_versions "${manifests[0]}" "$ADDON_REPO/proxy-versions.manifest" || exit 1
 
 echo "$(date '+%Y-%m-%d %H:%M:%S') - Build completed successfully."
