@@ -32,6 +32,12 @@
 1、fork本项目<br>
 2、在fork后的项目中 点击【action】 找到 `Build 25.12.x Rockchip` 工作流后 run-workflow<br>
 
+### NanoPi R5C：MaoFan 和 iStore 增强
+
+- MaoFan（主题、仪表盘、数据采集和 STUN 工具）用所选固件版本的 ImmortalWrt SDK 从源码编译。`maofan_tag` 留空时取最新正式 Release；也可以手填正式 Release tag。构建产物记录实际 tag 和 commit。预装不会切换当前 LuCI 主题。
+- 构建时启用 iStore 商店，R5C 固件会通过 iStore 官方签名 APK 源装入 iStore 增强。是否开启其 Docker 加速由路由器上的配置决定。
+- 在非 `master` 分支运行且不填写 PPPoE 设置时，固件、包清单和 MaoFan 构建记录可在该次运行的 **Artifacts → rockchip-test-firmware** 下载，不更新 `Autobuild` Release。
+
 ## 如何查询imm仓库内有哪些插件
 https://mirrors.sjtug.sjtu.edu.cn/immortalwrt/releases/25.12.1/packages/aarch64_generic/luci/
 ## 如何查询imm仓库外目前可以集成哪些插件

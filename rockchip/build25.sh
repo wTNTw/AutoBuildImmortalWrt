@@ -1,6 +1,7 @@
 #!/bin/bash
 # Log file for debugging
 source shell/apk-custom-packages.sh
+source /home/build/immortalwrt/addons25.sh || exit 1
 echo "第三方APK软件包: $CUSTOM_PACKAGES"
 LOGFILE="/tmp/uci-defaults-log.txt"
 echo "Starting 99-custom.sh at $(date)" >> $LOGFILE
@@ -171,42 +172,38 @@ PACKAGES="$PACKAGES kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun kmod
 # 合并imm仓库以外的第三方插件
 PACKAGES="$PACKAGES $CUSTOM_PACKAGES"
 
-# ============ iStore 官方 apk 仓库 ============
-# iStore 为 apk 平台（OpenWrt 25.12+）单独维护了自带 ADB 索引的仓库，
-# 仓库地址来自其官方安装器 is-opkg 中的 FEEDS_SERVER 定义：
-#   USE_APK 分支 -> https://istore.istoreos.com/repo-apk  (索引 packages.adb)
-# 与 24.10 的 ipk 仓库(.../repo/...)不同，这里是原生 .apk，可直接被 apk 解析，
-# 所以无需依赖本地 packages/ 索引，也不会有 no such package 问题。
-if echo " $PACKAGES " | grep -q " luci-app-store "; then
-    # luci-app-store 是 Lua/CBI 应用；25.12 的 JS 版 LuCI 默认不带 cbi.lua，
-    # 与 iStore 官方 reinstall 脚本的兜底逻辑一致，这里显式补上兼容层
+KEYS_DIR=/home/build/immortalwrt/keys
+REPO_FILE=/home/build/immortalwrt/repositories
+mkdir -p "$KEYS_DIR" || exit 1
+BUILD_MAOFAN=no
+BUILD_ISTORE_ENHANCE=no
+
+# Use a signed external index so ImageBuilder does not regenerate it.
+if [ "$PROFILE" = friendlyarm_nanopi-r5c ]; then
+    MAOFAN_REPO=/opt/maofan-repo
+    if [ ! -s "$MAOFAN_REPO/packages.adb" ] || [ ! -s "$MAOFAN_REPO/maofan-public.pem" ]; then
+        echo 'Missing MaoFan SDK output: expected a signed APK index and its public key' >&2
+        exit 1
+    fi
+    install -m 0644 "$MAOFAN_REPO/maofan-public.pem" "$KEYS_DIR/maofan.pem" || exit 1
+    append_addon_repository "$REPO_FILE" "$MAOFAN_REPO/packages.adb" || exit 1
+    PACKAGES="$PACKAGES ${MAOFAN_PACKAGES[*]}"
+    BUILD_MAOFAN=yes
+fi
+
+# iStore uses official signed APK indexes (not the legacy .ipk feed).
+if [[ " $PACKAGES " == *" luci-app-store "* ]]; then
     PACKAGES="$PACKAGES luci-compat luci-lua-runtime"
-
-    # 【签名信任】iStore 的仓库索引是签名的，而镜像构建器默认开启签名校验
-    # （我们的 imm25.config 中 CONFIG_SIGNATURE_CHECK=y，Makefile 会传 --keys-dir $(TOPDIR)/keys），
-    # 但它不认识 iStore 的密钥，会报 “UNTRUSTED signature” 并直接弃用该仓库。
-    # 官方 is-opkg 的做法就是把公钥装进 /etc/apk/keys/，这里同样装进镜像构建器的 keys 目录。
-    KEYS_DIR="/home/build/immortalwrt/keys"
-    mkdir -p "$KEYS_DIR"
-    if curl -fsSL "https://istore.istoreos.com/repo-apk/istore-apk.pem" -o "$KEYS_DIR/istore.pem"; then
-        echo "✅ 已安装 iStore 公钥: $KEYS_DIR/istore.pem"
-    else
-        echo "⚠️ iStore 公钥下载失败，仓库索引将因签名未受信任而被弃用"
+    ISTORE_APK=https://istore.istoreos.com/repo-apk
+    curl -fsSL --retry 3 "$ISTORE_APK/istore-apk.pem" -o "$KEYS_DIR/istore.pem" || exit 1
+    append_addon_repository "$REPO_FILE" "$ISTORE_APK/all/store/packages.adb" || exit 1
+    if [ "$PROFILE" = friendlyarm_nanopi-r5c ]; then
+        for feed in all/meta all/nas_luci aarch64_generic/nas; do
+            append_addon_repository "$REPO_FILE" "$ISTORE_APK/$feed/packages.adb" || exit 1
+        done
+        PACKAGES="$PACKAGES app-meta-istoreenhance"
+        BUILD_ISTORE_ENHANCE=yes
     fi
-
-    REPO_FILE="/home/build/immortalwrt/repositories"
-    [ -f "$REPO_FILE" ] || REPO_FILE="repositories"
-    ISTORE_APK_INDEX="https://istore.istoreos.com/repo-apk/all/store/packages.adb"
-    if [ -f "$REPO_FILE" ] && ! grep -qF "$ISTORE_APK_INDEX" "$REPO_FILE"; then
-        printf '\n%s\n' "$ISTORE_APK_INDEX" >> "$REPO_FILE"
-        echo "✅ 已追加 iStore 官方 apk 仓库: $ISTORE_APK_INDEX"
-    else
-        echo "ℹ️ iStore 仓库已在列表中，或 repositories 文件不存在"
-    fi
-    echo "---- 当前 repositories ----"
-    cat "$REPO_FILE" 2>/dev/null
-    echo "---- keys 目录 ----"
-    ls -la "$KEYS_DIR" 2>/dev/null
 fi
 
 # ============ OxiDNS（第三方，改为文件注入）============
@@ -435,11 +432,19 @@ fi
 echo "$(date '+%Y-%m-%d %H:%M:%S') - Building image with the following packages:"
 echo "$PACKAGES"
 
-make image PROFILE=$PROFILE PACKAGES="$PACKAGES" FILES="/home/build/immortalwrt/files" ROOTFS_PARTSIZE=$ROOTFS_PARTSIZE
-
-if [ $? -ne 0 ]; then
+if ! make image PROFILE="$PROFILE" PACKAGES="$PACKAGES" FILES="/home/build/immortalwrt/files" ROOTFS_PARTSIZE="$ROOTFS_PARTSIZE"; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') - Error: Build failed!"
     exit 1
+fi
+
+if [ "$BUILD_MAOFAN" = yes ] || [ "$BUILD_ISTORE_ENHANCE" = yes ]; then
+    shopt -s nullglob
+    manifests=(bin/targets/rockchip/armv8/*.manifest)
+    if ((${#manifests[@]} != 1)); then
+        echo 'Expected exactly one image package manifest' >&2
+        exit 1
+    fi
+    verify_addon_manifest "${manifests[0]}" "$BUILD_MAOFAN" "$BUILD_ISTORE_ENHANCE" || exit 1
 fi
 
 echo "$(date '+%Y-%m-%d %H:%M:%S') - Build completed successfully."
